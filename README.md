@@ -5,7 +5,7 @@ Asistente de IA para Helix, un banco/fintech ficticio, construido con **LangChai
 - **Chat** — para el cliente final: responde preguntas sobre el catálogo de productos (plazos fijos, fondos, seguros, préstamos, tarjetas, billetera virtual, Open Banking) citando la fuente exacta, recordando el contexto de la conversación, y sin inventar información que no esté en sus documentos.
 - **Analizador de Cliente** — para el ejecutivo de cuenta: genera un análisis de perfil con recomendaciones de retención o cross-selling según reglas de negocio explícitas (ej. priorizar retención sobre venta cuando el NPS es bajo).
 
-**🔗 Demo en vivo:** _(agregar URL de Streamlit Community Cloud después del deploy)_
+**🔗 Demo en vivo: https://chatbot-rag-fintech.streamlit.app/
 
 ---
 
