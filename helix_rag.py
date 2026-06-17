@@ -323,7 +323,7 @@ class HelixChatbot:
         self.llm_fallback_2 = ChatGroq(model=MODEL_NAME_FALLBACK_2, temperature=0, max_tokens=MAX_TOKENS_RESPUESTA)
         self._llms = [self.llm, self.llm_fallback, self.llm_fallback_2]
         self.vector_store = build_vector_store()
-        self.retriever = self.vector_store.as_retriever(search_kwargs={"k": 9})
+        self.retriever = self.vector_store.as_retriever(search_kwargs={"k": 12})
         self._store: dict[str, InMemoryChatMessageHistory] = {}
         self._chains = [self._build_chain(llm) for llm in self._llms]
 
