@@ -20,6 +20,7 @@ Nota tecnica importante (aprendida con debugging real, no de un tutorial):
 
 import os
 import re
+from dotenv import load_dotenv
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -35,7 +36,13 @@ MODEL_NAME = "llama-3.3-70b-versatile"
 MODEL_NAME_FALLBACK = "qwen/qwen3-32b"  # mismo patron que el Modulo 3: si el modelo
                                          # principal pega rate limit, cae a este -- es
                                          # un modelo distinto con un pool de limite
-                                         # separado en la cuenta gratuita de Groq
+                                         # separado en la cuenta gratuita de Groq.
+                                         # IMPORTANTE: este modelo "piensa" internamente
+                                         # antes de responder (bloques <think>). Sin
+                                         # reasoning_effort="none", ese pensamiento
+                                         # consume el budget completo de max_tokens y
+                                         # el modelo nunca llega a escribir la respuesta
+                                         # real -- bug real encontrado en testing.
 MODEL_NAME_FALLBACK_2 = "llama-3.1-8b-instant"  # tercer nivel: cuota gratuita mucho
                                                   # mas generosa que los dos anteriores,
                                                   # para cuando se agotan AMBOS limites
@@ -67,14 +74,23 @@ def _limpiar_think_tags(texto: str) -> str:
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
-def _es_rate_limit(error: Exception) -> bool:
+def _es_error_temporal(error: Exception) -> bool:
+    """True si el error es transitorio del lado del proveedor (rate limit,
+    sobrecarga del servidor, servicio no disponible) -- en esos casos vale
+    la pena probar el siguiente modelo de la cadena de fallback. False si
+    es otro tipo de error (ej. credenciales invalidas), donde reintentar
+    con otro modelo no va a arreglar nada y hay que propagar el error."""
     msg = str(error).lower()
-    return "rate_limit" in msg or "429" in msg
+    señales = ["rate_limit", "429", "503", "502", "504",
+               "over capacity", "internal_server_error", "service_unavailable"]
+    return any(s in msg for s in señales)
 
 
 def _get_groq_api_key() -> str:
-    """Busca la API key primero en variables de entorno (uso local),
-    despues en Streamlit secrets (uso en Streamlit Cloud)."""
+    """Busca la API key en este orden: archivo .env local (no se sube a
+    GitHub, esta en .gitignore), variable de entorno ya seteada, y por
+    ultimo Streamlit secrets (uso en Streamlit Cloud)."""
+    load_dotenv()  # si existe un .env en la carpeta, carga sus variables a os.environ
     key = os.environ.get("GROQ_API_KEY")
     if key:
         return key
@@ -83,7 +99,8 @@ def _get_groq_api_key() -> str:
         return st.secrets["GROQ_API_KEY"]
     except Exception:
         raise RuntimeError(
-            "No se encontro GROQ_API_KEY. Setealo como variable de entorno "
+            "No se encontro GROQ_API_KEY. Crea un archivo .env con "
+            "GROQ_API_KEY=tu_key, o setealo como variable de entorno, "
             "o en .streamlit/secrets.toml"
         )
 
@@ -301,7 +318,8 @@ class HelixChatbot:
     def __init__(self):
         os.environ["GROQ_API_KEY"] = _get_groq_api_key()
         self.llm = ChatGroq(model=MODEL_NAME, temperature=0, max_tokens=MAX_TOKENS_RESPUESTA)
-        self.llm_fallback = ChatGroq(model=MODEL_NAME_FALLBACK, temperature=0, max_tokens=MAX_TOKENS_RESPUESTA)
+        self.llm_fallback = ChatGroq(model=MODEL_NAME_FALLBACK, temperature=0,
+                                      max_tokens=MAX_TOKENS_RESPUESTA, reasoning_effort="none")
         self.llm_fallback_2 = ChatGroq(model=MODEL_NAME_FALLBACK_2, temperature=0, max_tokens=MAX_TOKENS_RESPUESTA)
         self._llms = [self.llm, self.llm_fallback, self.llm_fallback_2]
         self.vector_store = build_vector_store()
@@ -407,7 +425,7 @@ class HelixChatbot:
                 result = chain.invoke(invoke_input, config=config)
                 break
             except Exception as e:
-                if not _es_rate_limit(e):
+                if not _es_error_temporal(e):
                     raise
                 last_error = e
         if result is None:
@@ -440,7 +458,7 @@ class HelixChatbot:
             try:
                 return _limpiar_think_tags(llm.invoke(prompt).content)
             except Exception as e:
-                if not _es_rate_limit(e):
+                if not _es_error_temporal(e):
                     raise
                 last_error = e
         raise last_error

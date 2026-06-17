@@ -14,11 +14,25 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
 MODEL_NAME = "llama-3.3-70b-versatile"
-MODEL_NAME_FALLBACK = "qwen/qwen3-32b"  # mismo modelo de fallback que helix_rag.py
+MODEL_NAME_FALLBACK = "qwen/qwen3-32b"  # mismo modelo de fallback que helix_rag.py.
+                                         # IMPORTANTE: "piensa" internamente antes de
+                                         # responder (bloques <think>) -- sin
+                                         # reasoning_effort="none" ese pensamiento se
+                                         # come el budget de max_tokens entero y nunca
+                                         # llega a escribir la respuesta real.
 MODEL_NAME_FALLBACK_2 = "llama-3.1-8b-instant"  # tercer nivel, cuota mas generosa
 MAX_TOKENS_RESPUESTA = 320  # el prompt pide max 120 palabras (~170 tokens); este
                              # margen evita cortar a mitad de frase pero sigue
                              # siendo un techo real, no una sugerencia.
+
+
+def _construir_llm(modelo: str, temperature: float) -> ChatGroq:
+    """Construye un ChatGroq, desactivando el razonamiento interno si el
+    modelo es Qwen3 (ver nota en MODEL_NAME_FALLBACK)."""
+    kwargs = {"model": modelo, "temperature": temperature, "max_tokens": MAX_TOKENS_RESPUESTA}
+    if modelo == MODEL_NAME_FALLBACK:
+        kwargs["reasoning_effort"] = "none"
+    return ChatGroq(**kwargs)
 
 
 def _limpiar_think_tags(texto: str) -> str:
@@ -58,16 +72,21 @@ def _get_translation_llms() -> list:
     global _translation_llms
     if _translation_llms is None:
         _translation_llms = [
-            ChatGroq(model=MODEL_NAME, temperature=0, max_tokens=MAX_TOKENS_RESPUESTA),
-            ChatGroq(model=MODEL_NAME_FALLBACK, temperature=0, max_tokens=MAX_TOKENS_RESPUESTA),
-            ChatGroq(model=MODEL_NAME_FALLBACK_2, temperature=0, max_tokens=MAX_TOKENS_RESPUESTA),
+            _construir_llm(MODEL_NAME, temperature=0),
+            _construir_llm(MODEL_NAME_FALLBACK, temperature=0),
+            _construir_llm(MODEL_NAME_FALLBACK_2, temperature=0),
         ]
     return _translation_llms
 
 
-def _es_rate_limit(error: Exception) -> bool:
+def _es_error_temporal(error: Exception) -> bool:
+    """True si el error es transitorio del lado del proveedor (rate limit,
+    sobrecarga del servidor, servicio no disponible) -- en esos casos vale
+    la pena probar el siguiente modelo de la cadena de fallback."""
     msg = str(error).lower()
-    return "rate_limit" in msg or "429" in msg
+    señales = ["rate_limit", "429", "503", "502", "504",
+               "over capacity", "internal_server_error", "service_unavailable"]
+    return any(s in msg for s in señales)
 
 
 def _traducir(texto: str, idioma_nombre: str) -> str:
@@ -82,7 +101,7 @@ def _traducir(texto: str, idioma_nombre: str) -> str:
         try:
             return _limpiar_think_tags(llm.invoke(prompt).content)
         except Exception as e:
-            if not _es_rate_limit(e):
+            if not _es_error_temporal(e):
                 raise
             last_error = e
     raise last_error
@@ -96,7 +115,7 @@ def build_client_analysis_chain():
     larga agota ambos limites principales."""
     prompt = ChatPromptTemplate.from_template(PROMPT_TEMPLATE)
     modelos = [MODEL_NAME, MODEL_NAME_FALLBACK, MODEL_NAME_FALLBACK_2]
-    return [prompt | ChatGroq(model=m, temperature=0.5, max_tokens=MAX_TOKENS_RESPUESTA) | StrOutputParser() for m in modelos]
+    return [prompt | _construir_llm(m, temperature=0.5) | StrOutputParser() for m in modelos]
 
 
 def analyze_client(chains, nombre: str, segmento: str, productos: str,
@@ -120,7 +139,7 @@ def analyze_client(chains, nombre: str, segmento: str, productos: str,
             resultado = chain.invoke(invoke_input)
             break
         except Exception as e:
-            if not _es_rate_limit(e):
+            if not _es_error_temporal(e):
                 raise
             last_error = e
     if resultado is None:

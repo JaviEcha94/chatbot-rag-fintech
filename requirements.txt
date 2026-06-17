@@ -1,4 +1,5 @@
 streamlit>=1.38
+python-dotenv
 langchain
 langchain-classic
 langchain-community
